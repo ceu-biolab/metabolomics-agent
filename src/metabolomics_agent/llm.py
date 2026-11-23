@@ -23,6 +23,32 @@ class ProviderError(RuntimeError):
     pass
 
 
+def responses_inputs(messages):
+    """Native input items shared by transport and budget estimation."""
+    inputs = []
+    for msg in messages:
+        if msg["role"] == "assistant" and "_responses_output" in msg:
+            inputs.extend(msg["_responses_output"])
+        elif msg["role"] == "tool":
+            inputs.append({"type": "function_call_output", "call_id": msg["tool_call_id"],
+                           "output": msg["content"]})
+        elif msg["role"] == "assistant" and msg.get("tool_calls"):
+            raise ProviderError("Cannot replay Chat Completions tool history through Responses.")
+        else:
+            inputs.append({"role": msg["role"], "content": msg.get("content") or ""})
+    return inputs
+
+
+def request_payload_bytes(messages, tools, api):
+    """Conservative byte bound on provider-visible content, without duplicate history."""
+    if api == "responses":
+        payload = {"input": responses_inputs(messages), "tools": [
+            {"type": "function", **tool["function"], "strict": False} for tool in tools]}
+    else:
+        payload = {"messages": messages, "tools": tools}
+    return len(json.dumps(payload, ensure_ascii=False).encode())
+
+
 class OpenAICompatibleProvider:
     def __init__(self, config: LLMConfig, api_key: str):
         from openai import OpenAI
@@ -68,17 +94,7 @@ class OpenAICompatibleProvider:
 
         # Stateless replay includes all native output items, especially reasoning
         # items and their encrypted content. Tool results retain their call IDs.
-        inputs = []
-        for msg in messages:
-            if msg["role"] == "assistant" and "_responses_output" in msg:
-                inputs.extend(msg["_responses_output"])
-            elif msg["role"] == "tool":
-                inputs.append({"type": "function_call_output", "call_id": msg["tool_call_id"],
-                               "output": msg["content"]})
-            elif msg["role"] == "assistant" and msg.get("tool_calls"):
-                raise ProviderError("Cannot replay Chat Completions tool history through Responses.")
-            else:
-                inputs.append({"role": msg["role"], "content": msg.get("content") or ""})
+        inputs = responses_inputs(messages)
         functions = [{"type": "function", **tool["function"], "strict": False} for tool in tools]
         kwargs = {"model": self.config.model, "input": inputs, "tools": functions,
                   "tool_choice": "auto", "max_output_tokens": max_tokens, "timeout": timeout,

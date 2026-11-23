@@ -7,7 +7,7 @@ from openai import OpenAI
 from metabolomics_agent.agent import Agent
 from metabolomics_agent.cli import llm_config_from_env
 from metabolomics_agent.examples import generate_example
-from metabolomics_agent.llm import DemoProvider, OpenAICompatibleProvider
+from metabolomics_agent.llm import DemoProvider, OpenAICompatibleProvider, request_payload_bytes
 from metabolomics_agent.models import LLMConfig, StudyConfig
 from metabolomics_agent.state import RunState
 
@@ -30,6 +30,14 @@ CALL = {"id": "fc_test", "type": "function_call", "call_id": "call_test",
 TEXT = {"id": "msg_test", "type": "message", "role": "assistant", "status": "completed",
         "content": [{"type": "output_text", "text": "Additional study information is needed.",
                      "annotations": []}]}
+
+
+def test_response_budget_counts_native_history_without_normalized_duplicates():
+    native = {"role": "assistant", "_responses_output": [REASONING, CALL], "content": None}
+    duplicated = {**native, "tool_calls": [{"id": "call_test", "type": "function", "function": {
+        "name": "inspect_dataset", "arguments": "x" * 20000}}]}
+    assert request_payload_bytes([native], [], "responses") == request_payload_bytes(
+        [duplicated], [], "responses")
 
 
 def provider_with_transport(config, handler):

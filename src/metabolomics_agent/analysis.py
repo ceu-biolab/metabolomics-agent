@@ -9,6 +9,7 @@ from sklearn.decomposition import PCA
 from sklearn.impute import KNNImputer
 from statsmodels.stats.multitest import multipletests
 
+from .data import summarize_metadata
 from .models import AnalysisPlan
 from .state import Dataset, RunState, clean_json
 
@@ -63,6 +64,7 @@ def inspect_dataset(state: RunState):
         "features_above_35_percent_missing": x.columns[x.isna().mean() > 0.35].tolist(),
         "diagnostics_artifact": aid, "batch_artifact": batch_table,
         "normalization_status": cfg.normalization_status, "design": cfg.design,
+        "metadata_summary": summarize_metadata(meta, cfg),
         "excluded_groups": state.excluded_groups,
         "flags": flags,
     }

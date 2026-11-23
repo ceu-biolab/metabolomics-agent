@@ -3,6 +3,7 @@
 import hashlib
 from importlib.resources import files
 
+from .data import summarize_metadata
 from .evidence import digest
 from .evidence_models import StageIssue, StageReport
 from .workflow_models import StageHandoff, WorkflowState
@@ -268,6 +269,7 @@ class Workflow:
                 "descriptive_summaries": self.summary_descriptors()[:20],
                 "descriptive_summary_count": len(self.data.summary_ids),
                 "study": self.state.config.model_dump(exclude={"data_path", "metadata_path"}),
+                "metadata_summary": summarize_metadata(self.state.metadata, self.state.config),
                 "objective": self.state.run_info.get("request", self.state.config.objective),
                 "workflow_plan": (self.state.workflow_plans[self.data.plan_id].model_dump()
                                   if self.data.plan_id else {}),

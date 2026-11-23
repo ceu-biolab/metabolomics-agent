@@ -3,7 +3,7 @@ import time
 from importlib.resources import files
 
 from .evidence_models import StageIssue
-from .llm import Provider
+from .llm import Provider, request_payload_bytes
 from .models import LLMConfig
 from .state import RunState, dumps
 from .tools import ToolRegistry
@@ -113,6 +113,8 @@ class Agent:
         # Anchor later input estimates to actual provider usage instead of repeatedly
         # treating the entire growing context as one token per UTF-8 byte.
         anchor_tokens = anchor_count = None
+        anchor_phase = None
+        anchor_sizes = None
         if resume:
             events = [json.loads(line) for line in (state.output_dir / "events.jsonl").read_text().splitlines()]
             if not previous_model_turns:
@@ -125,6 +127,16 @@ class Agent:
                             anchor_tokens, anchor_count = tokens, index
                             break
                     break
+            if state.workflow:
+                records = sorted((state.output_dir / "requests").glob("request_*.json"))
+                responses = [e for e in events if e["kind"] == "model_response"]
+                if anchor_tokens is not None and len(records) == len(responses) and records:
+                    record = json.loads(records[-1].read_text())
+                    context = json.loads(record["messages"][-1]["content"])["stage_context"]
+                    anchor_phase = f"{context['revision']}:{record['stage']}:{context['analysis_block']}"
+                    anchor_sizes = self._context_sizes(record["messages"], record["tools"])
+                else:
+                    anchor_tokens = anchor_count = None
         started = time.monotonic()
         turns_used = 0
         try:
@@ -171,15 +183,26 @@ class Agent:
                 request_tools = self.registry.schemas()
                 # UTF-8 bytes plus protocol overhead is a deliberately conservative
                 # input-token estimate. Provider-reported usage replaces it after a call.
-                payload_bytes = len(json.dumps({"messages": request_messages,
-                                               "tools": request_tools}, ensure_ascii=False).encode())
+                payload_bytes = request_payload_bytes(request_messages, request_tools, config.api)
                 input_bound = payload_bytes + 64 * (len(request_messages) + len(request_tools))
-                if anchor_tokens is not None and not state.workflow:
+                phase = state.workflow.context_phase() if state.workflow else None
+                sizes = self._context_sizes(request_messages, request_tools) if state.workflow else None
+                estimation = "provider_payload_bytes"
+                if anchor_tokens is not None and anchor_phase == phase:
                     added = self.messages[anchor_count:]
-                    input_bound = anchor_tokens + len(json.dumps(added, ensure_ascii=False).encode()) + 64 * (len(added) + 2)
+                    input_bound = (anchor_tokens + request_payload_bytes(added, [], config.api)
+                                   + 64 * (len(added) + 2))
+                    if sizes is not None:
+                        input_bound += sum(max(0, value - anchor_sizes[key])
+                                           for key, value in sizes.items())
+                    estimation = "observed_phase_usage_plus_new_content"
                 remaining = config.max_total_tokens - total_tokens
+                budget = {"phase": phase, "method": estimation, "spent_tokens": total_tokens,
+                          "estimated_input_tokens": input_bound, "remaining_tokens": remaining,
+                          "total_token_limit": config.max_total_tokens}
                 if input_bound + 128 > remaining:
                     state.status = "token_limit"
+                    state.event("budget_stop", **budget, minimum_output_tokens=128)
                     break
                 completion_limit = min(config.max_completion_tokens, remaining - input_bound)
                 if state.workflow:
@@ -187,6 +210,7 @@ class Agent:
                                   (state.output_dir / "requests").glob("request_*.json")), default=0) + 1
                     state.write_json(f"requests/request_{number:04d}.json", {
                         "stage": state.workflow.stage, "messages": request_messages, "tools": request_tools,
+                        "budget": budget,
                         **({"context_window": state.context_window.copy()} if phase_window else {}),
                     })
                 reply = self.provider.complete(request_messages, request_tools,
@@ -196,12 +220,14 @@ class Agent:
                 prompt_tokens = reply.usage.get("prompt_tokens")
                 if isinstance(prompt_tokens, int) and prompt_tokens > 0:
                     anchor_tokens, anchor_count = prompt_tokens, len(self.messages)
+                    anchor_phase, anchor_sizes = phase, sizes
                 usage = reply.usage.get("total_tokens")
                 if usage is None:
                     usage = input_bound + completion_limit
                 total_tokens += int(usage)
                 state.event("model_response", turn=previous_model_turns + turn, message=reply.message,
                             usage=reply.usage, budget_tokens_charged=int(usage),
+                            input_budget=budget,
                             finish_reason=reply.finish_reason)
                 self.messages.append(reply.message)
                 state.write_json("conversation.json", self.messages)
@@ -275,3 +301,10 @@ class Agent:
                 "tool_calls": state.run_info["usage"]["tool_calls"],
                 "session_tool_calls": tool_count,
                 "model_requests": state.run_info["usage"]["model_turns"]}
+
+    def _context_sizes(self, messages, tools):
+        return {
+            "system": request_payload_bytes(messages[:1], [], self.config.api),
+            "context": request_payload_bytes(messages[-1:], [], self.config.api),
+            "tools": request_payload_bytes([], tools, self.config.api),
+        }

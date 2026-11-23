@@ -171,10 +171,14 @@ Configuration options are documented in `.env.example`. In particular:
 - Turn, tool-call, completion-token, aggregate-token, request-timeout, and run-time
   limits stop runaway loops. Run time is checked between requests/tools; a running
   numerical operation is not forcibly interrupted.
-- Aggregate tokens include input and output. A conservative UTF-8 byte estimate
-  checks staged requests against the remaining allowance. Legacy requests can
-  anchor later estimates to the provider's actual prompt count. Provider usage
-  is used afterward; providers without usage reports are charged the conservative estimate.
+- Aggregate tokens include input and output. The first request in each phase
+  uses a conservative byte estimate of provider-visible content. Later estimates
+  anchor to actual reported input usage and add new conversation content plus
+  growth in context, instructions, and schemas. Phase changes reset the anchor;
+  saved-state resume restores it. Responses history is counted in its native
+  transport form without duplicating normalized tool calls. Provider usage is
+  used afterward; providers without usage reports are charged the estimate.
+  Per-request budget calculations and pre-request budget stops are recorded.
   This may stop a run early. These are token controls, not an exact currency budget.
 - Requests have no automatic SDK retries. A failed request preserves the partial
   run, and the CLI returns nonzero. An incomplete analysis never produces a report
@@ -251,6 +255,13 @@ are counted and recorded as excluded. The direction of all signed effects is
 | `request_revision` | New attempt with downstream invalidation and preserved historical evidence |
 | `validate_workflow` | Objective-specific completeness checks |
 | `finish_analysis` | Completeness checks, evidence ID checks, computed summaries, interpretation, figures, limitations |
+
+Stage context and `inspect_dataset` include metadata columns, missing/unique
+counts, bounded value counts (at most eight short levels), numeric ranges for
+higher-cardinality fields, and paired-design validation counts. Sample/subject
+identifiers and identifier-like columns expose counts only; individual metadata
+rows remain local. This lets the agent verify facts such as all 18 samples being
+at Timepoint 3 without reading sample records.
 
 ```bash
 python -m metabolomics_agent tool-schemas

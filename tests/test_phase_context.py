@@ -16,6 +16,59 @@ def requests(root):
     return [json.loads(path.read_text()) for path in sorted((root / "requests").glob("*.json"))]
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_observed_usage_allows_staged_progress_and_survives_resume(tmp_path, resume):
+    from metabolomics_agent.llm import Reply, request_payload_bytes
+    from test_agent import SequenceProvider, tool_reply
+
+    study = generate_example(tmp_path / "input")
+    config = StudyConfig.model_validate_json(study.read_text())
+    state = RunState(config, study.parent, tmp_path / "run")
+    first = tool_reply("get_workflow_state")
+    first.usage = {"prompt_tokens": 1000, "total_tokens": 1100}
+    second = Reply({"role": "assistant", "content": "Please clarify the scientific objective."},
+                   {"prompt_tokens": 1200, "total_tokens": 1300})
+    llm = LLMConfig(model="metered-test", max_total_tokens=21000)
+    if resume:
+        assert Agent(state, SequenceProvider([first]), llm.model_copy(update={"max_turns": 1})).run(
+            config.objective, progress=lambda _: None)["status"] == "turn_limit"
+        state = RunState.restore(state.output_dir)
+        result = Agent(state, SequenceProvider([second]), llm).run("", resume=True, progress=lambda _: None)
+    else:
+        result = Agent(state, SequenceProvider([first, second]), llm).run(
+            config.objective, progress=lambda _: None)
+    assert result["status"] == "needs_input"
+    assert result["total_tokens"] == 2400
+    saved = requests(state.output_dir)
+    assert len(saved) == 2
+    assert saved[1]["budget"]["method"] == "observed_phase_usage_plus_new_content"
+    full_bytes = request_payload_bytes(saved[1]["messages"], saved[1]["tools"], llm.api)
+    full_bytes += 64 * (len(saved[1]["messages"]) + len(saved[1]["tools"]))
+    assert full_bytes + 128 > saved[1]["budget"]["remaining_tokens"]
+    assert saved[1]["budget"]["estimated_input_tokens"] + 128 <= saved[1]["budget"]["remaining_tokens"]
+
+
+def test_observed_usage_anchor_resets_at_phase_boundaries(tmp_path):
+    class MeteredDemo(DemoProvider):
+        def complete(self, *args, **kwargs):
+            reply = super().complete(*args, **kwargs)
+            reply.usage = {"prompt_tokens": 1000, "total_tokens": 1100}
+            return reply
+
+    study = generate_example(tmp_path / "input")
+    config = StudyConfig.model_validate_json(study.read_text())
+    state = RunState(config, study.parent, tmp_path / "run")
+    result = Agent(state, MeteredDemo(), LLMConfig(model="metered-test", max_turns=48,
+                   max_total_tokens=500000)).run(config.objective, progress=lambda _: None)
+    assert result["status"] == "complete"
+    previous = None
+    for record in requests(state.output_dir):
+        phase = record["budget"]["phase"]
+        expected = "provider_payload_bytes" if phase != previous else "observed_phase_usage_plus_new_content"
+        assert record["budget"]["method"] == expected
+        previous = phase
+
+
 def test_stage_requests_drop_prior_batches_without_orphaning_tools(tmp_path):
     study = generate_example(tmp_path / "input")
     config = StudyConfig.model_validate_json(study.read_text())

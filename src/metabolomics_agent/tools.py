@@ -24,7 +24,8 @@ from .workflow_models import (CompareArgs, FigurePlan, FigurePlanV1, FigureSpec,
 
 TOOL_DEFINITIONS = {
     "inspect_dataset": (InspectArgs, "Inspect selected groups, missingness, distributions, outliers, "
-                        "and batch metadata. Must be called before planning. Returns diagnostics artifact."),
+                        "batch metadata, and aggregate metadata/pairing summaries. "
+                        "Must be called before planning. Returns diagnostics artifact."),
     "set_plan": (AnalysisPlan, "Record or revise an analysis plan with a scientific rationale. "
                  "Revisions after any statistical test are automatically exploratory. "
                  "Changing methods solely to achieve significance is invalid."),
@@ -51,8 +52,8 @@ STAGED_DEFINITIONS = {
     "set_pca_plan": (PCAPlan, "Freeze exploratory PCA source/diagnostic, features, scaling, SD convention and component count before fitting. Group labels do not enter the fit."),
     "run_pca": (CompareArgs, "Execute the current PCA plan once; save source, independent PCA matrix, scaling, scores, eigenvector loadings, variance and model metadata."),
     "skip_pca": (SkipPCAArgs, "Record a justified omission of optional PCA. Required PCA cannot be skipped."),
-    "get_workflow_state": (InspectArgs, "Read current stage, plans, aggregate diagnostics, and requirements."),
-    "get_stage_context": (InspectArgs, "Read the validated aggregate context and incoming handoff."),
+    "get_workflow_state": (InspectArgs, "Read current stage, plans, aggregate metadata/diagnostics, and requirements."),
+    "get_stage_context": (InspectArgs, "Read the validated aggregate context, metadata summary, and incoming handoff."),
     "read_stage_report": (ReadStageArgs, "Read a bounded stage report summary; sample tables remain local."),
     "set_workflow_plan": (WorkflowPlanV2, "Register the objective, descriptive/two-group scope, and required figures."),
     "set_preprocessing_plan": (PreprocessingPlan, "After inspection, record filtering, imputation, normalization, and transformation choices."),

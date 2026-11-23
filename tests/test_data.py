@@ -3,7 +3,7 @@ import json
 import pandas as pd
 import pytest
 
-from metabolomics_agent.data import load_study
+from metabolomics_agent.data import load_study, summarize_metadata
 from metabolomics_agent.models import StudyConfig
 from metabolomics_agent.state import RunState
 
@@ -56,3 +56,69 @@ def test_unmatched_metadata_is_rejected(independent_study):
     cfg = cfg.model_copy(update={"metadata_path": "meta.csv"})
     with pytest.raises(ValueError, match="matching sample IDs"):
         load_study(cfg, root)
+
+
+def test_metadata_summary_verifies_timepoint_and_pairing_without_identifier_values():
+    metadata = pd.DataFrame({
+        "sample_id": [f"private-sample-{i:02d}" for i in range(18)],
+        "group": ["N"] * 9 + ["T"] * 9,
+        "subject_id": [f"private-donor-{i:02d}" for i in range(9)] * 2,
+        "Patient": [f"private-patient-{i:02d}" for i in range(9)] * 2,
+        "timepoint": 3,
+    }).set_index("sample_id")
+    cfg = StudyConfig(data_path="unused.csv", reference_group="N", treatment_group="T",
+                      design="paired", pair_column="subject_id")
+    result = summarize_metadata(metadata, cfg)
+    assert result["columns"]["timepoint"]["value_counts"] == {"3": 18}
+    assert result["pairing"] == {"pair_column": "subject_id", "pairs": 9,
+                                 "complete_pairs": 9, "exactly_one_sample_per_group": True}
+    encoded = json.dumps(result)
+    for identifier in [*metadata.index, *metadata.subject_id, *metadata.Patient]:
+        assert identifier not in encoded
+    assert result["columns"]["subject_id"]["unique"] == 9
+    assert result["columns"]["Patient"]["values_status"] == "withheld_identifier"
+
+
+def test_metadata_summary_bounds_labels_and_reports_numeric_ranges_and_missingness():
+    metadata = pd.DataFrame({
+        "sample_id": [f"private-{i:02d}" for i in range(20)],
+        "group": ["N"] * 10 + ["T"] * 10,
+        "age": range(20, 40),
+        "notes": [f"note-{i:02d}" for i in range(20)],
+        "long_label": ["x" * 81] * 20,
+        "timepoint": [3.0] * 19 + [float("nan")],
+    }).set_index("sample_id")
+    cfg = StudyConfig(data_path="unused.csv", reference_group="N", treatment_group="T")
+    columns = summarize_metadata(metadata, cfg)["columns"]
+    assert columns["age"]["min"] == 20 and columns["age"]["max"] == 39
+    assert "value_counts" not in columns["age"]
+    assert "value_counts" not in columns["notes"]
+    assert "value_counts" not in columns["long_label"]
+    assert columns["timepoint"]["missing"] == 1
+    assert columns["timepoint"]["value_counts"] == {"3.0": 19}
+
+
+def test_metadata_summary_reaches_initial_stage_context_and_persisted_inspection(independent_study):
+    from metabolomics_agent.tools import ToolRegistry
+    from test_workflow import coordinate
+
+    cfg, root, table = independent_study
+    cfg = cfg.model_copy(update={"metadata_columns": ["timepoint"]})
+    table.assign(timepoint=3).to_csv(root / "values.csv", index=False)
+    state = RunState(cfg, root, root / "staged-metadata")
+    tools = ToolRegistry(state)
+    context = state.workflow.model_context()
+    summary = context["metadata_summary"]
+    assert summary["columns"]["timepoint"]["value_counts"] == {"3": 24}
+    try:
+        returned = tools.execute("get_workflow_state", {})
+        assert returned["ok"] and returned["result"]["metadata_summary"] == summary
+        coordinate(tools)
+        inspected = tools.execute("inspect_dataset", {})
+        assert inspected["ok"] and inspected["result"]["metadata_summary"] == summary
+        persisted = json.loads((state.output_dir / "inspection.json").read_text())
+        assert persisted["metadata_summary"] == summary
+        metadata_id = next(aid for aid, a in state.artifacts.items() if a["kind"] == "input_metadata")
+        assert not tools.execute("read_result", {"artifact_id": metadata_id})["ok"]
+    finally:
+        state.workflow.interrupt("End of metadata summary integration test.")

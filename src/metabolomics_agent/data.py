@@ -1,9 +1,47 @@
+import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .models import StudyConfig
+
+
+def summarize_metadata(metadata: pd.DataFrame, config: StudyConfig) -> dict:
+    """Bounded metadata aggregates; identifier values and sample rows stay local."""
+    columns = {}
+    identifiers = {config.sample_column, config.pair_column}
+    values_by_column = {config.sample_column: metadata.index.to_series(),
+                       **{name: metadata[name] for name in metadata}}
+    for name, values in values_by_column.items():
+        label = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+        is_identifier = name in identifiers or label in {
+            "sample", "patient", "subject", "donor", "participant",
+        } or label.endswith(("_id", "_identifier"))
+        observed = values.dropna()
+        entry = {"dtype": str(values.dtype), "missing": int(values.isna().sum()),
+                 "unique": int(observed.nunique())}
+        if is_identifier:
+            entry.update(role="identifier", values_status="withheld_identifier")
+        elif entry["unique"] <= 8 and all(len(str(value)) <= 80 for value in observed.unique()):
+            entry["value_counts"] = {str(value): int(count)
+                                     for value, count in observed.value_counts().items() if count}
+        else:
+            entry["values_status"] = "withheld_high_cardinality_or_long_labels"
+            if pd.api.types.is_numeric_dtype(values):
+                finite = observed[np.isfinite(observed)]
+                if len(finite):
+                    entry.update(min=float(finite.min()), max=float(finite.max()))
+        columns[name] = entry
+    summary = {"samples": len(metadata), "columns": columns}
+    if config.design == "paired":
+        counts = metadata.groupby([config.pair_column, config.group_column]).size().unstack(
+            fill_value=0).reindex(columns=config.group_order, fill_value=0)
+        complete = (counts == 1).all(axis=1)
+        summary["pairing"] = {"pair_column": config.pair_column, "pairs": len(counts),
+                              "complete_pairs": int(complete.sum()),
+                              "exactly_one_sample_per_group": bool(complete.all())}
+    return summary
 
 
 def read_table(path: Path, string_columns=()) -> pd.DataFrame:
